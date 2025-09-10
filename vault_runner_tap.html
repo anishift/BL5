@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no"/>
+  <title>Vault Runner — Tap Edition</title>
+  <style>
+    html, body { margin:0; padding:0; height:100%; background:#0f1218; color:#eee; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; overflow:hidden; }
+    #game { display:block; width:100vw; height:100vh; background:#0f1218; touch-action:none; }
+    #hud { position:fixed; inset:0; pointer-events:none; padding:10px; display:flex; justify-content:space-between; }
+    .pill{ background:rgba(255,255,255,.08); border:2px solid #000; border-radius:999px; padding:6px 10px; font-weight:800; letter-spacing:.3px; box-shadow: 0 2px 0 #000 inset, 0 6px 16px rgba(0,0,0,.35); }
+    #overlay{ position:fixed; inset:0; display:grid; place-items:center; background:rgba(0,0,0,.5); }
+    .card{ background:rgba(15,18,24,.96); border:2px solid #000; border-radius:16px; padding:16px; text-align:center; max-width:520px; }
+    .btn{ display:inline-block; margin-top:10px; background:#2c7df0; color:#fff; padding:10px 14px; border-radius:10px; font-weight:900; text-decoration:none; }
+    #hint{ position:fixed; left:50%; bottom:12vh; transform:translateX(-50%); opacity:.9; font-weight:800; pointer-events:none; }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="hud">
+    <div class="pill">Wave: <span id="wave">1</span></div>
+    <div class="pill">💰 <span id="cash">0</span></div>
+  </div>
+  <div id="hint">Dra med tummen för att röra dig. Skjuter automatiskt.</div>
+  <div id="overlay">
+    <div class="card">
+      <h2>Vault Runner — Tap Edition</h2>
+      <p>Enklare styrning för mobil: dra var som helst för att röra dig. Auto-aim & auto-shoot.</p>
+      <a href="#" class="btn" id="startBtn">▶️ Starta</a>
+    </div>
+  </div>
+  <script>
+    (()=>{
+      const canvas=document.getElementById('game'); const ctx=canvas.getContext('2d');
+      let W=0,H=0; function resize(){ W=canvas.width=innerWidth; H=canvas.height=innerHeight; } addEventListener('resize',resize); resize();
+      const waveEl=document.getElementById('wave'); const cashEl=document.getElementById('cash');
+      const overlay=document.getElementById('overlay'); const startBtn=document.getElementById('startBtn');
+
+      const rnd=(a,b)=> Math.random()*(b-a)+a; const rr=n=>Math.random()<n; const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+
+      const state={ time:0, paused:true, wave:1, cash:0, bullets:[], mobs:[], texts:[] };
+      const player={ x:W/2, y:H/2, r:18, speed: 240, dmg: 10, rof: 8, spread: 8, projSpeed: 900, recoil: 0.6, target:null };
+      let shotTimer=0, shake=0;
+
+      startBtn.addEventListener('click', e=>{ e.preventDefault(); overlay.style.display='none'; state.paused=false; spawnWave(); });
+
+      // Touch drag movement
+      let dragging=false, dragStart=null, moveVec={x:0,y:0};
+      canvas.addEventListener('pointerdown', e=>{ dragging=true; dragStart={x:e.clientX,y:e.clientY}; });
+      canvas.addEventListener('pointermove', e=>{
+        if(!dragging) return;
+        const dx=e.clientX - dragStart.x, dy=e.clientY - dragStart.y;
+        const m=Math.hypot(dx,dy); const nx=m?dx/m:0, ny=m?dy/m:0;
+        moveVec.x=nx; moveVec.y=ny;
+      });
+      const endDrag=()=>{ dragging=false; moveVec.x=0; moveVec.y=0; };
+      canvas.addEventListener('pointerup', endDrag); canvas.addEventListener('pointercancel', endDrag); canvas.addEventListener('pointerleave', endDrag);
+
+      function spawnWave(){
+        const n=6 + state.wave*2;
+        for(let i=0;i<n;i++){
+          const edge=Math.floor(rnd(0,4)); let x=0,y=0;
+          if(edge===0){x=rnd(0,W);y=-20} if(edge===1){x=W+20;y=rnd(0,H)} if(edge===2){x=rnd(0,W);y=H+20} if(edge===3){x=-20;y=rnd(0,H)}
+          const hp=24 + state.wave*7 + rnd(-4,6);
+          const sp=70 + rnd(0,60) + state.wave*4;
+          state.mobs.push({x,y,r:16,hp,hpMax:hp,sp});
+        }
+      }
+
+      function nearestTarget(){
+        let best=null, bestD=1e9;
+        for(const m of state.mobs){
+          const d=(m.x-player.x)**2 + (m.y-player.y)**2;
+          if(d<bestD){ bestD=d; best=m; }
+        }
+        return best;
+      }
+
+      function shoot(dt){
+        shotTimer -= dt;
+        if(!player.target) return;
+        while(shotTimer<=0){
+          const ang=Math.atan2(player.target.y-player.y, player.target.x-player.x) + (rnd(-player.spread, player.spread) * Math.PI/180);
+          const vx=Math.cos(ang)*player.projSpeed, vy=Math.sin(ang)*player.projSpeed;
+          state.bullets.push({x:player.x, y:player.y, vx, vy, dmg:player.dmg, life:0.9});
+          shotTimer += 1/player.rof;
+        }
+      }
+
+      function update(dt){
+        state.time += dt;
+        // move
+        player.x += moveVec.x * player.speed * dt;
+        player.y += moveVec.y * player.speed * dt;
+        player.x = clamp(player.x, 20, W-20);
+        player.y = clamp(player.y, 20, H-20);
+
+        // target
+        player.target = nearestTarget();
+
+        // shoot
+        shoot(dt);
+
+        // bullets
+        for(let i=state.bullets.length-1;i>=0;i--){
+          const b=state.bullets[i]; b.x+=b.vx*dt; b.y+=b.vy*dt; b.life-=dt;
+          if(b.life<=0||b.x<-40||b.x>W+40||b.y<-40||b.y>H+40){ state.bullets.splice(i,1); continue; }
+          for(let j=state.mobs.length-1;j>=0;j--){
+            const m=state.mobs[j]; const dx=b.x-m.x, dy=b.y-m.y;
+            if(dx*dx+dy*dy < (m.r+6)*(m.r+6)){
+              m.hp -= b.dmg; state.bullets.splice(i,1);
+              if(m.hp<=0){ state.cash += 5 + Math.floor(rnd(0,5)); cashEl.textContent=state.cash; state.mobs.splice(j,1); }
+              break;
+            }
+          }
+        }
+
+        // mobs move
+        for(const m of state.mobs){
+          const ang=Math.atan2(player.y-m.y, player.x-m.x);
+          m.x += Math.cos(ang)*m.sp*dt; m.y += Math.sin(ang)*m.sp*dt;
+        }
+
+        // next wave
+        if(state.mobs.length===0){ state.wave++; waveEl.textContent=state.wave; spawnWave(); }
+      }
+
+      function draw(){
+        ctx.setTransform(1,0,0,1,0,0); ctx.clearRect(0,0,W,H);
+        // bg
+        const stripe=28; for(let y=((state.time*50)%stripe); y<H; y+=stripe){ ctx.fillStyle = y%56<1 ? '#12151d' : '#0f1218'; ctx.fillRect(0,y,W,stripe); }
+
+        // mobs
+        for(const m of state.mobs){
+          drawCircle(m.x,m.y,m.r,'#c44f4f');
+          // hp
+          const w=m.r*2, h=4; ctx.fillStyle='#000'; ctx.fillRect(m.x-w/2, m.y-m.r-10, w, h); ctx.fillStyle='#46a0ff'; ctx.fillRect(m.x-w/2, m.y-m.r-10, w*(m.hp/m.hpMax), h);
+        }
+        // player
+        drawCircle(player.x, player.y, player.r, '#7ae0ff');
+
+        // bullets
+        ctx.fillStyle='#ffca6a';
+        for(const b of state.bullets) ctx.fillRect(b.x-3,b.y-3,6,6);
+      }
+
+      function drawCircle(x,y,r,fill){
+        ctx.lineWidth=6; ctx.strokeStyle='#000'; ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.stroke();
+        ctx.fillStyle=fill; ctx.beginPath(); ctx.arc(x,y,r-2,0,Math.PI*2); ctx.fill();
+        ctx.beginPath(); ctx.strokeStyle='rgba(255,255,255,0.15)'; ctx.lineWidth=2; ctx.arc(x-r*0.25, y-r*0.25, r*0.6, Math.PI*0.1, Math.PI*1.1); ctx.stroke();
+      }
+
+      let last=performance.now();
+      function loop(now){ const dt=Math.min(0.033,(now-last)/1000); last=now; if(!state.paused) update(dt); draw(); requestAnimationFrame(loop); }
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
